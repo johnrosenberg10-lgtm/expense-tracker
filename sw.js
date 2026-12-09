@@ -1,6 +1,6 @@
 // Service worker: caches the app shell so the app opens offline.
 // IMPORTANT: bump CACHE_VERSION on every release so phones pick up new code.
-const CACHE_VERSION = 'v0.1.0';
+const CACHE_VERSION = 'v0.1.1';
 const CACHE = `expense-tracker-${CACHE_VERSION}`;
 
 const ASSETS = [
@@ -41,7 +41,8 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+      // Only delete this app's own old caches: other apps on the same github.io origin share Cache Storage.
+      .then((keys) => Promise.all(keys.filter((k) => k.startsWith('expense-tracker-') && k !== CACHE).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });

@@ -100,8 +100,8 @@ export async function addTransaction(input, { silent = false } = {}) {
   const t = buildTransaction(input);
   const month = monthKey(t.date);
   const before = t.type === 'expense' ? categorySpent(state.transactions, t.categoryId, month) : 0;
+  await db.put('transactions', t); // save first: if this fails, nothing changes on screen
   state.transactions.push(t);
-  await db.put('transactions', t);
   await rememberMerchant(t);
   if (!silent) {
     if (t.type === 'expense') await checkBudget(t.categoryId, month, before);
@@ -118,7 +118,8 @@ export async function updateTransaction(id, patch) {
   const nextMonth = monthKey(patch.date ?? t.date);
   const before = nextType === 'expense' ? categorySpent(state.transactions, nextCat, nextMonth) - (t.type === 'expense' && t.categoryId === nextCat && monthKey(t.date) === nextMonth ? t.amount : 0) : 0;
 
-  Object.assign(t, {
+  const next = {
+    ...t,
     type: nextType,
     name: (patch.name ?? t.name).trim(),
     amount: round2(patch.amount ?? t.amount),
@@ -126,8 +127,9 @@ export async function updateTransaction(id, patch) {
     date: patch.date ?? t.date,
     note: (patch.note ?? t.note ?? '').trim(),
     updatedAt: Date.now(),
-  });
-  await db.put('transactions', t);
+  };
+  await db.put('transactions', next); // save first, then update what's on screen
+  Object.assign(t, next);
   await rememberMerchant(t);
   if (t.type === 'expense') await checkBudget(t.categoryId, nextMonth, before);
   emit();
@@ -135,8 +137,8 @@ export async function updateTransaction(id, patch) {
 }
 
 export async function deleteTransaction(id) {
-  state.transactions = state.transactions.filter((t) => t.id !== id);
   await db.delete('transactions', id);
+  state.transactions = state.transactions.filter((t) => t.id !== id);
   emit();
 }
 
@@ -159,8 +161,8 @@ export async function addRecurring(input, schedule) {
     active: true,
     createdAt: Date.now(),
   };
-  state.recurring.push(rule);
   await db.put('recurring', rule);
+  state.recurring.push(rule);
   await addTransaction({ ...input, recurringId: rule.id });
   await runRecurring();
   return rule;
@@ -296,17 +298,21 @@ export async function importData(data) {
   if (data?.app !== 'expense-tracker' || !Array.isArray(data.transactions) || !Array.isArray(data.categories)) {
     throw new Error('This file is not an Expense Tracker backup');
   }
-  for (const store of Object.keys(STORES)) {
-    await db.clear(store);
-    const rows = data[store] || [];
-    if (rows.length) await db.putMany(store, rows);
+  const rows = {};
+  for (const [store, keyPath] of Object.entries(STORES)) {
+    rows[store] = Array.isArray(data[store]) ? data[store] : [];
+    if (rows[store].some((r) => !r || typeof r !== 'object' || r[keyPath] == null)) {
+      throw new Error(`Backup file has an invalid ${store} entry. Nothing was changed.`);
+    }
   }
+  // One all-or-nothing transaction: a bad file can't leave you with half your data.
+  await db.replaceAll(rows);
   state.settings = { ...DEFAULT_SETTINGS };
   await init();
 }
 
 export async function eraseAll() {
-  for (const store of Object.keys(STORES)) await db.clear(store);
+  await db.replaceAll({});
   state.settings = { ...DEFAULT_SETTINGS };
   await init();
 }
